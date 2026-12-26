@@ -1,7 +1,7 @@
 package openai
 
 import (
-	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io/ioutil"
@@ -11,7 +11,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/appbaseio/reactivesearch-api/model/category"
+	"github.com/appbaseio/reactivesearch-api/model/credential"
 	"github.com/appbaseio/reactivesearch-api/model/index"
+	"github.com/appbaseio/reactivesearch-api/model/op"
+	"github.com/appbaseio/reactivesearch-api/model/permission"
+	"github.com/appbaseio/reactivesearch-api/model/user"
 	"github.com/appbaseio/reactivesearch-api/plugins/telemetry"
 	"github.com/appbaseio/reactivesearch-api/util"
 	"github.com/appbaseio/reactivesearch-api/util/iplookup"
@@ -450,6 +455,73 @@ func (r *OpenAI) getSessionAnalyticsByFilter() http.HandlerFunc {
 	}
 }
 
+// canStartSession reports whether the credential of the request could also use
+// the `POST /_ai` endpoint, which accepts any messages and model.
+func canStartSession(ctx context.Context) bool {
+	reqCredential, err := credential.FromContext(ctx)
+	if err != nil {
+		return false
+	}
+
+	switch reqCredential {
+	case credential.User:
+		reqUser, err := user.FromContext(ctx)
+		return err == nil && reqUser.HasCategory(category.AI)
+	case credential.Permission:
+		reqPermission, err := permission.FromContext(ctx)
+		return err == nil && reqPermission.HasCategory(category.AI) && reqPermission.CanDo(op.Write)
+	}
+	return false
+}
+
+// validateFollowUp makes sure that credentials meant for search, which are
+// often public, can only continue a session with the settings it was started
+// with.
+func (r *OpenAI) validateFollowUp(ctx context.Context, followUp FollowUpRequest, isSessionExpired bool) *followUpError {
+	if canStartSession(ctx) {
+		return nil
+	}
+
+	if !r.IsOpenAIEnabled() {
+		return &followUpError{
+			Err:  fmt.Errorf("OpenAI is disabled, enable it by the API endpoint or by visiting dashboard: https://dash.reactivesearch.io"),
+			Code: http.StatusBadRequest,
+		}
+	}
+
+	if isSessionExpired {
+		return &followUpError{
+			Err:  fmt.Errorf("the session has expired or does not exist, please start a new one"),
+			Code: http.StatusBadRequest,
+		}
+	}
+
+	if followUp.Request != nil {
+		return &followUpError{
+			Err:  fmt.Errorf("`request` can only be passed by credentials with write access to the `%s` category", category.AI.String()),
+			Code: http.StatusForbidden,
+		}
+	}
+
+	return nil
+}
+
+type followUpError struct {
+	Err  error
+	Code int
+}
+
+// setFollowUpDefaults fills in what the earlier request didn't have.
+func (r *OpenAI) setFollowUpDefaults(followUp *ChatGPTRequest) {
+	if followUp.Model == "" {
+		followUp.Model = r.GetConfig().GetModel()
+	}
+	if followUp.MaxTokens == nil {
+		maxTokens := r.GetConfig().GetMaxTokens()
+		followUp.MaxTokens = &maxTokens
+	}
+}
+
 // postFollowUpQuestion will take care of adding a follow-up question
 // to ChatGPT
 func (r *OpenAI) postFollowUpQuestion() http.HandlerFunc {
@@ -501,6 +573,12 @@ func (r *OpenAI) postFollowUpQuestion() http.HandlerFunc {
 			return
 		}
 
+		if validateErr := r.validateFollowUp(req.Context(), followUpPassed, isSessionExpired); validateErr != nil {
+			log.Warnln(logTag, ": ", validateErr.Err.Error())
+			telemetry.WriteBackErrorWithTelemetry(req, w, validateErr.Err.Error(), validateErr.Code)
+			return
+		}
+
 		// If sessionId is expired (which means we don't have history) and the request
 		// body is not passed in the request, we cannot continue
 		if isSessionExpired && followUpPassed.Request == nil {
@@ -518,11 +596,7 @@ func (r *OpenAI) postFollowUpQuestion() http.HandlerFunc {
 			return
 		}
 
-		// If the follow-up body doesn't contain the `model` field, we will
-		// add the default value for model.
-		if followUpReqBody.Model == "" {
-			followUpReqBody.Model = r.GetConfig().GetModel()
-		}
+		r.setFollowUpDefaults(followUpReqBody)
 
 		// Since we are not expecting the userId here, we will have to use the
 		// user IP address
@@ -595,18 +669,21 @@ func (r *OpenAI) postFollowUpQuestion() http.HandlerFunc {
 	}
 }
 
-func (r *OpenAI) findFollowUpAnswer(responseDetails *InternalChatGPTResponse, followUpPassed FollowUpRequest, sessionId string, userId string) ([]byte, error, int) {
+// findFollowUpAnswer asks the follow-up question and stores the answer in the
+// session. responseDetails is nil if there is no earlier session to continue.
+func (r *OpenAI) findFollowUpAnswer(responseDetails *InternalChatGPTResponse, followUpPassed FollowUpRequest, sessionId string) ([]byte, error, int) {
 	// Build the follow-up request body
 	followUpReqBody, buildErr := BuildFollowUpBody(responseDetails, followUpPassed)
 	if buildErr != nil {
 		return nil, buildErr, http.StatusBadRequest
 	}
 
-	// If the session is invalid, we will have to register a new session with the
-	// passed sessionId
+	r.setFollowUpDefaults(followUpReqBody)
+
+	// The caller has registered the session if it didn't exist
+	responseDetails = r.sessionMap.GetResponse(sessionId)
 	if responseDetails == nil {
-		r.sessionMap.RegisterResponse(sessionId, userId, make([]string, 0), make([]string, 0))
-		responseDetails = r.sessionMap.GetResponse(sessionId)
+		return nil, fmt.Errorf("%s: invalid sessionId passed, does not exist!", sessionId), http.StatusBadRequest
 	}
 
 	// Marshal the messages array into a map[string]interface{}
@@ -690,7 +767,7 @@ func (r *OpenAI) postFollowUpQuestionSSE() http.HandlerFunc {
 
 		// If the response is already in progress, we will throw an error
 		// indicating that we cannot go ahead with a stream.
-		if !responseDetails.GetIsReady() || responseDetails.GetIsStreaming() {
+		if responseDetails != nil && (!responseDetails.GetIsReady() || responseDetails.GetIsStreaming()) {
 			errMsg := fmt.Sprint("A question is already in progress, please try again later!")
 			log.Warnln(logTag, ": ", errMsg)
 			telemetry.WriteBackErrorWithTelemetry(req, w, errMsg, http.StatusBadRequest)
@@ -722,6 +799,12 @@ func (r *OpenAI) postFollowUpQuestionSSE() http.HandlerFunc {
 			return
 		}
 
+		if validateErr := r.validateFollowUp(req.Context(), followUpPassed, isSessionExpired); validateErr != nil {
+			log.Warnln(logTag, ": ", validateErr.Err.Error())
+			telemetry.WriteBackErrorWithTelemetry(req, w, validateErr.Err.Error(), validateErr.Code)
+			return
+		}
+
 		// If sessionId is expired (which means we don't have history) and the request
 		// body is not passed in the request, we cannot continue
 		if isSessionExpired && followUpPassed.Request == nil {
@@ -734,40 +817,8 @@ func (r *OpenAI) postFollowUpQuestionSSE() http.HandlerFunc {
 		// Since we are not expecting the userId here, we will have to use the
 		// user IP address
 		userId := req.RemoteAddr
-		errChannel := make(chan error)
 
-		go func(responseDetails *InternalChatGPTResponse, followUpPassed FollowUpRequest, sessionId string, userId string, errorChan chan<- error) {
-			// Start the streaming from OpenAI. This will let use use the channel to read the response as it
-			// gets streamed
-			_, err, _ := r.findFollowUpAnswer(responseDetails, followUpPassed, sessionId, userId)
-			errorChan <- err
-		}(responseDetails, followUpPassed, sessionId, userId, errChannel)
-
-		// Wait till OpenAI streaming starts
-		timerStart := time.Now()
-
-		log.Debug(logTag, ": waiting for streaming to be ready or timeout")
-		for time.Since(timerStart).Seconds() <= 60 && !responseDetails.GetIsStreaming() {
-			log.Debug(logTag, "streaming: ", responseDetails.GetIsStreaming())
-			continue
-		}
-
-		// If streaming is still not ready, throw an error here
-		if !responseDetails.GetIsStreaming() {
-			errMsg := "streaming is not initialized yet, cannot continue, request has timed out!"
-			log.Warnln(logTag, ": ", errMsg)
-			telemetry.WriteBackErrorWithTelemetry(req, w, errMsg, http.StatusRequestTimeout)
-		}
-
-		// Check if the response failed and in such a case return the error
-		followUpErr, ok := <-errChannel
-		if ok && followUpErr != nil {
-			log.Warnln(logTag, ": Streaming failed, returning JSON response with error")
-			util.WriteBackRaw(w, []byte(followUpErr.Error()), http.StatusInternalServerError)
-			return
-		}
-
-		// Fetch the flusher interface from the writer
+		// Check if response writer supports flushing
 		flusher, flusherOk := w.(http.Flusher)
 		if !flusherOk {
 			errMsg := "error while converting writer to flusher interface: could not convert!"
@@ -776,60 +827,51 @@ func (r *OpenAI) postFollowUpQuestionSSE() http.HandlerFunc {
 			return
 		}
 
-		// Set the headers for SSE response
-		w.Header().Set("Content-Type", "text/event-stream")
-		w.Header().Set("Cache-Control", "no-cache")
-		w.Header().Set("Connection", "keep-alive")
-		w.WriteHeader(http.StatusOK)
-		flusher.Flush()
-
-		// Fetch the channel from where we will read the responses
-		responseChannel := sessionSingleton.GetChannel(sessionId)
-
-		// Capture the time when streaming starts
-		streamingStartsAt := time.Now().Unix()
-
-		// Start an infinite loop that ends when the chan resolves
-		continueExecution := true
-		for continueExecution {
-			responseInBytes := <-*responseChannel
-
-			// Remove the `data: ` part
-			responseInBytes = bytes.Replace(responseInBytes, []byte("data: "), []byte(""), -1)
-
-			// Split based on 2 newlines
-			responseInStr := string(responseInBytes)
-			splittedResponse := strings.Split(responseInStr, "\n\n")
-
-			for position, responseEach := range splittedResponse {
-				if position == len(splittedResponse)-1 {
-					// Last one, so probably empty, skip it!
-					continue
-				}
-
-				// Check for `[DONE]` to break.
-				if strings.Contains(string(responseEach), "[DONE]") {
-					log.Debug(logTag, ": exiting loop since done!")
-					fmt.Fprintf(w, "data: [DONE]\n\n")
-					flusher.Flush()
-					continueExecution = false
-					break
-				}
-
-				dataToWrite, extractErr := jsonparser.GetString([]byte(responseEach), "choices", "[0]", "delta", "content")
-				if extractErr != nil {
-					log.Warnln(logTag, ": extract error for data: `", string(dataToWrite), "` with err: ", extractErr.Error())
-					continue
-				}
-
-				fmt.Fprintf(w, "data: %s\n\n", dataToWrite)
-				flusher.Flush()
-			}
+		// If the session is invalid, we will have to register a new session with the
+		// passed sessionId
+		sessionToContinue := responseDetails
+		if responseDetails == nil {
+			r.sessionMap.RegisterResponse(sessionId, userId, make([]string, 0), make([]string, 0))
+			responseDetails = r.sessionMap.GetResponse(sessionId)
 		}
 
-		sessionSingleton.SetSSECallAt(sessionId, sseCallReceivedAt, streamingStartsAt, 0)
+		// Clear the previous answer so that only the new one is streamed
+		responseDetails.Partial().Reset()
+		streamer := &answerStreamer{writer: w, flusher: flusher, answer: responseDetails.Partial()}
+		streamingStartsAt := time.Now().Unix()
 
-		log.Debug(logTag, ": loop ended!")
+		// The channel is buffered so that the goroutine can finish even if the
+		// client has left.
+		errChannel := make(chan error, 1)
+		go func() {
+			_, err, _ := r.findFollowUpAnswer(sessionToContinue, followUpPassed, sessionId)
+			errChannel <- err
+		}()
+
+		ticker := time.NewTicker(streamPollInterval)
+		defer ticker.Stop()
+
+		for {
+			select {
+			case <-req.Context().Done():
+				return
+			case <-ticker.C:
+				streamer.writeNew()
+			case followUpErr := <-errChannel:
+				if followUpErr != nil && !streamer.started {
+					log.Warnln(logTag, ": Streaming failed, returning JSON response with error")
+					if IsValidJSON(followUpErr.Error()) {
+						util.WriteBackRaw(w, []byte(followUpErr.Error()), http.StatusInternalServerError)
+					} else {
+						telemetry.WriteBackErrorWithTelemetry(req, w, followUpErr.Error(), http.StatusInternalServerError)
+					}
+					return
+				}
+				streamer.finish()
+				r.sessionMap.SetSSECallAt(sessionId, sseCallReceivedAt, streamingStartsAt, streamer.firstWrittenAt)
+				return
+			}
+		}
 	}
 }
 
@@ -894,66 +936,29 @@ func (r *OpenAI) getResponseWithSSE() http.HandlerFunc {
 			return
 		}
 
-		// Set the headers for SSE response
-		w.Header().Set("Content-Type", "text/event-stream")
-		w.Header().Set("Cache-Control", "no-cache")
-		w.Header().Set("Connection", "keep-alive")
-		w.WriteHeader(http.StatusOK)
-		flusher.Flush()
-
-		// Fetch the channel from where we will read the responses
-		responseChannel := sessionSingleton.GetChannel(sessionId)
+		streamer := &answerStreamer{writer: w, flusher: flusher, answer: responseDetails.Partial()}
+		streamer.start()
 
 		// Capture the time when streaming starts
 		streamingStartsAt := time.Now().Unix()
-		var streamingFirstByteWritten int64 = 0
 
-		// Start an infinite loop that ends when the chan resolves
-		continueExecution := true
-		for continueExecution {
-			responseInBytes := <-*responseChannel
+		ticker := time.NewTicker(streamPollInterval)
+		defer ticker.Stop()
 
-			if streamingFirstByteWritten == 0 {
-				streamingFirstByteWritten = time.Now().Unix()
-			}
-
-			// Remove the `data: ` part
-			responseInBytes = bytes.Replace(responseInBytes, []byte("data: "), []byte(""), -1)
-
-			// Split based on 2 newlines
-			responseInStr := string(responseInBytes)
-			splittedResponse := strings.Split(responseInStr, "\n\n")
-
-			for position, responseEach := range splittedResponse {
-				if position == len(splittedResponse)-1 {
-					// Last one, so probably empty, skip it!
-					continue
-				}
-
-				// Check for `[DONE]` to break.
-				if strings.Contains(string(responseEach), "[DONE]") {
-					log.Debug(logTag, ": exiting loop since done!")
-					fmt.Fprintf(w, "data: [DONE]\n\n")
-					flusher.Flush()
-					continueExecution = false
-					break
-				}
-
-				dataToWrite, extractErr := jsonparser.GetString([]byte(responseEach), "choices", "[0]", "delta", "content")
-				if extractErr != nil {
-					log.Warnln(logTag, ": extract error for data: `", string(dataToWrite), "` with err: ", extractErr.Error())
-					continue
-				}
-
-				fmt.Fprintf(w, "data: %s\n\n", dataToWrite)
-				flusher.Flush()
+		// The request to the AI provider has ended, with or without an error,
+		// once the session is ready or no longer streaming.
+		for !responseDetails.GetIsReady() && responseDetails.GetIsStreaming() {
+			select {
+			case <-req.Context().Done():
+				return
+			case <-ticker.C:
+				streamer.writeNew()
 			}
 		}
+		streamer.finish()
 
 		// Set the SSE call resolved time
-		sessionSingleton.SetSSECallAt(sessionId, sseCallReceivedAt, streamingStartsAt, streamingFirstByteWritten)
-
-		log.Debug(logTag, ": loop ended!")
+		r.sessionMap.SetSSECallAt(sessionId, sseCallReceivedAt, streamingStartsAt, streamer.firstWrittenAt)
 	}
 }
 

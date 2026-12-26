@@ -1,6 +1,11 @@
 package logs
 
-import log "github.com/sirupsen/logrus"
+import (
+	"strings"
+
+	"github.com/appbaseio/reactivesearch-api/util"
+	log "github.com/sirupsen/logrus"
+)
 
 // LogsMappings mappings for .logs indices
 const LogsMappings = `{
@@ -482,4 +487,33 @@ func isPathBlacklisted(path string) bool {
 		}
 	}
 	return false
+}
+
+// first path segments of the routes whose bodies can hold passwords or keys
+var pathsWithCredentials = map[string]bool{
+	"_user":        true,
+	"_users":       true,
+	"_permission":  true,
+	"_permissions": true,
+	"_role":        true,
+	"_pipeline":    true,
+	"_pipelines":   true,
+	"_sync":        true,
+}
+
+// hasCredentialsInBody checks if the request or response body for the path can
+// hold passwords or keys
+func hasCredentialsInBody(path string) bool {
+	segments := strings.Split(strings.Trim(path, "/"), "/")
+	// `/user/_permissions` and `/{index}/_permissions` have it as the last one
+	return pathsWithCredentials[segments[0]] || segments[len(segments)-1] == "_permissions"
+}
+
+// redactBody removes the passwords and keys from a body
+func redactBody(path string, body string) string {
+	if strings.HasPrefix(path, "/_pipelines/env") {
+		// The value of a pipeline variable is often a key
+		return util.RedactBody(body, "value")
+	}
+	return util.RedactBody(body)
 }

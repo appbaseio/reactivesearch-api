@@ -395,7 +395,6 @@ func ExecuteAIAnswerInQuery(rsRequest *RSQuery, transformedResponse []byte, indi
 			log.Debugln("messages to chatGPT: ", messagesArrToPassChatGPT)
 			log.Debugln("ids sent to chatGPT: ", documentIdsToChatGPT)
 			log.Debugln("model: ", openAIInstance.GetConfig().GetModel())
-			log.Debugln("key: ", openAIInstance.GetConfig().Key())
 			log.Debugln("sessionId: ", sessionId)
 			log.Debugln("query id for each: ", queryIDEach)
 			log.Debugln("max tokens: ", pretty.Formatter(aiConfig))

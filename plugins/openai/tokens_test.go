@@ -210,6 +210,13 @@ func TestTrimContextAsPerLimits(t *testing.T) {
 	json.Unmarshal(messagesAsBytes, &messagesAsMap)
 
 	openAIInstance := Instance()
+
+	// These cases are sized for a context window of 4,096 tokens
+	previous := openAIInstance.GetConfig()
+	defer openAIInstance.SetConfig(previous)
+	model := "gpt-3.5-turbo-0125"
+	openAIInstance.SetConfig(OpenAIConfig{Model: &model})
+
 	Convey("Within Limit messages 1 trimmed", t, func() {
 		messagesToPass := messagesAsMap
 		updatedMessages, maxTokensToUse, err := openAIInstance.TrimContextAsPerLimits(messagesToPass, 2048, 3700, false)

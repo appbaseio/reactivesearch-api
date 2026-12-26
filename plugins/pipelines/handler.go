@@ -406,7 +406,7 @@ func (pipeline ESPipelineDoc) pipelineHandler() http.HandlerFunc {
 			*pipelineLog.Request = Request{
 				Body:    string(reqBody),
 				Method:  r.Method,
-				Headers: r.Header,
+				Headers: util.RedactHeaders(r.Header),
 				URI:     r.URL.Path,
 			}
 
@@ -604,7 +604,7 @@ func (pipeline ESPipelineDoc) getPipelineEnvironments(r *http.Request, reqBody [
 		ACL:          passedACL,      // bulk
 		IPv4:         clientIPv4,     // 29.120.12.12
 		IPv6:         clientIPv6,     // 2001:db8:3333:4444:5555:6666:7777:8888
-		OpenAIConfig: openai.Instance().GetConfig(),
+		OpenAIConfig: openai.Instance().GetConfig().WithCurrentModel(),
 	}
 
 	// Unmarshal the passed body in RSQuery to use it for extracting
@@ -843,7 +843,7 @@ func executeStage(
 					// Run the context diff generation in the background to save time
 					// in pipeline execution.
 					if logsInstance.IsDiffingDisabled() {
-						updateCtxAsStr := string(updatedContext)
+						updateCtxAsStr := string(redactContext(updatedContext))
 						stageChange.Context = &updateCtxAsStr
 					} else {
 						// Add a waitgroup to make sure the diffs are waited for
@@ -851,7 +851,7 @@ func executeStage(
 
 						globalContextCopy := globalScriptContext.Get()
 						go func(runInBg bool) {
-							contextDiffDelta := getStageContextDiff(globalContextCopy, updatedContext)
+							contextDiffDelta := getStageContextDiff(redactContext(globalContextCopy), redactContext(updatedContext))
 							stageChange.Context = &contextDiffDelta
 							log.Debug(logTag, ": stage with ID: ", stageChange.ID, ": done")
 							defer contextDiffWg.Done()
@@ -932,7 +932,7 @@ func executeStage(
 				// Run the context diff generation in the background to save time
 				// in pipeline execution.
 				if logsInstance.IsDiffingDisabled() {
-					updateCtxAsStr := string(updatedContext)
+					updateCtxAsStr := string(redactContext(updatedContext))
 					stageChange.Context = &updateCtxAsStr
 				} else {
 					// Add a waitgroup to make sure the diffs are waited for
@@ -940,7 +940,7 @@ func executeStage(
 
 					globalContextCopy := globalScriptContext.Get()
 					go func() {
-						contextDiffDelta := getStageContextDiff(globalContextCopy, updatedContext)
+						contextDiffDelta := getStageContextDiff(redactContext(globalContextCopy), redactContext(updatedContext))
 						stageChange.Context = &contextDiffDelta
 						log.Debug(logTag, ": stage with ID: ", stageChange.ID, ": done")
 						defer contextDiffWg.Done()
@@ -1218,7 +1218,7 @@ func (pipeline ESPipelineDoc) executePipeline(pipelineExecutionContext PipelineE
 	}
 
 	if shouldUpdateLog {
-		stringedContext := string(scriptContextBytes)
+		stringedContext := string(redactContext(scriptContextBytes))
 		pipelineLog.Context = &stringedContext
 	}
 
@@ -1676,7 +1676,7 @@ func (pipeline ESPipelineDoc) executePipeline(pipelineExecutionContext PipelineE
 // injectStageChanges will inject the stage changes
 func injectStageChanges(finalScriptContext map[string]interface{}, scriptContextBytes []byte, stageChanges []*StageChange, parseDiffs bool, timeTook *int, contextDiffWg *sync.WaitGroup, validateId string) map[string]interface{} {
 	if parseDiffs {
-		stringedContext := string(scriptContextBytes)
+		stringedContext := string(redactContext(scriptContextBytes))
 		dummyPipelineLog := PipelineLog{
 			Context:      &stringedContext,
 			StageChanges: new([]StageChange),

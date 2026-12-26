@@ -24,7 +24,10 @@ var MODEL_LIMIT_MAP = map[string]int{
 	"gpt-3.5-16k":       16384,
 	"gpt-3.5-turbo-16k": 16384,
 	"gpt-3.5":           4096,
-	// GPT-5 family (400K context window)
+	// GPT-6 family
+	"gpt-6": 1050000,
+	// GPT-5 family (400K context window unless listed separately)
+	"gpt-5.6":     1050000,
 	"gpt-5.2-pro": 400000,
 	"gpt-5.2":     400000,
 	"gpt-5.1":     400000,
@@ -61,6 +64,8 @@ var MODEL_ENCODER_MAP = map[string]tokenizer.Model{
 	"gpt-5.1":     tokenizer.GPT4,
 	"gpt-5.2":     tokenizer.GPT4,
 	"gpt-5.2-pro": tokenizer.GPT4,
+	// 6 family (fallback to GPT-4 encoding)
+	"gpt-6": tokenizer.GPT4,
 	// o-series reasoning models (fallback to GPT-4 encoding)
 	"o1":      tokenizer.GPT4,
 	"o3-mini": tokenizer.GPT4,
@@ -145,7 +150,7 @@ func CheckLimit(messages []ChatGPTMessage, model string) int {
 	if strings.HasPrefix(model, "gpt-3.5-turbo") {
 		tokensPerMessage = 4 // every message follows <|start|>{role/name}\n{content}<|end|>\n
 		// tokensPerName = -1   // if there's a name, the role is omitted
-	} else if strings.HasPrefix(model, "gpt-4") || strings.HasPrefix(model, "gpt-5") || strings.HasPrefix(model, "o1") || strings.HasPrefix(model, "o3") || strings.HasPrefix(model, "o4") {
+	} else if strings.HasPrefix(model, "gpt-4") || strings.HasPrefix(model, "gpt-5") || strings.HasPrefix(model, "gpt-6") || strings.HasPrefix(model, "o1") || strings.HasPrefix(model, "o3") || strings.HasPrefix(model, "o4") {
 		tokensPerMessage = 3
 		// tokensPerName = 1
 	}
@@ -263,6 +268,11 @@ func TrimMessagesAsPerModel(messages []ChatGPTMessage, model string, startTrimmi
 func (o *OpenAI) TrimContextAsPerLimits(messagesArrToPassChatGPT []map[string]interface{}, maxTokens int, minTokens int, strictSelection bool) ([]map[string]interface{}, int, error) {
 	// Get the token limit for the model
 	tokenLimitForModel := LimitForModel(o.GetConfig().GetModel())
+	if tokenLimitForModel == -1 {
+		// We don't know the limit of this model, so there is nothing to trim to.
+		// The provider will return an error if the context is too long.
+		return messagesArrToPassChatGPT, maxTokens, nil
+	}
 
 	// While trimming, we cannot remove the first and last element with an exceptional case
 	// being that we cannot remove the second element as well if `strictSelection` is `true`.

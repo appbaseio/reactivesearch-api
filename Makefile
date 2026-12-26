@@ -1,7 +1,7 @@
 GC=go build
 
 BUILD_DIR=build
-DEFAULT_VERSION=9.4.1
+DEFAULT_VERSION=9.5.0
 VERSION := $(or $(VERSION),$(DEFAULT_VERSION))
 
 cmd: build

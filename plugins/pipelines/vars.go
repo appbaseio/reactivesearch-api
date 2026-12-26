@@ -212,7 +212,7 @@ func InjectEnvs(passedEnvs *map[string]interface{}) {
 			continue
 		}
 
-		log.Debugln(logTag, fmt.Sprintf("injecting %s with value: %s", envKey, envValue))
+		log.Debugln(logTag, fmt.Sprintf("injecting %s", envKey))
 		(*passedEnvs)[envKey] = envValue
 	}
 }
