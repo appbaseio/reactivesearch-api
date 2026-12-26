@@ -20,8 +20,8 @@ import (
 	"github.com/appbaseio/reactivesearch-api/model/user"
 	"github.com/appbaseio/reactivesearch-api/plugins/telemetry"
 	"github.com/appbaseio/reactivesearch-api/util"
-	"github.com/dgrijalva/jwt-go"
-	"github.com/dgrijalva/jwt-go/request"
+	"github.com/golang-jwt/jwt/v5"
+	"github.com/golang-jwt/jwt/v5/request"
 	"github.com/gorilla/mux"
 	"golang.org/x/crypto/bcrypt"
 )
@@ -94,15 +94,7 @@ func (a *Auth) basicAuth(h http.HandlerFunc) http.HandlerFunc {
 		}
 
 		username, password, hasBasicAuth := req.BasicAuth()
-		jwtToken, err := request.ParseFromRequest(req, request.AuthorizationHeaderExtractor, func(token *jwt.Token) (interface{}, error) {
-			if _, ok := token.Method.(*jwt.SigningMethodRSA); !ok {
-				return nil, fmt.Errorf("Unexpected signing method: %v", token.Header["alg"])
-			}
-			if a.jwtRsaPublicKey == nil {
-				return nil, fmt.Errorf("No Public Key Registered")
-			}
-			return a.jwtRsaPublicKey, nil
-		})
+		jwtToken, err := parseJWT(req, a.jwtRsaPublicKey)
 		if !hasBasicAuth && err != nil {
 			var msg string
 			if err == request.ErrNoTokenInRequest {

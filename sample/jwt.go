@@ -7,7 +7,7 @@ import "time"
 import "strings"
 import "flag"
 
-import "github.com/dgrijalva/jwt-go"
+import "github.com/golang-jwt/jwt/v5"
 
 func encode() {
 	token := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.MapClaims{
@@ -67,12 +67,13 @@ func decode() {
 	})
 	if err1 != nil || err2 != nil || err4 != nil || err5 != nil {
 		fmt.Println(err1, err2, err4)
-		if err6, ok := err5.(*jwt.ValidationError); ok {
-			fmt.Println(err6.Inner, err6.Errors, err6.Error())
-			fmt.Println(token.Signature)
-			_, err7 := jwt.DecodeSegment(strings.TrimSpace(token.Signature))
-			fmt.Println(err7)
+		if err5 != nil {
+			fmt.Println(err5)
+			if token != nil {
+				fmt.Println(token.Raw)
+			}
 		}
+		return
 	}
 	fmt.Println(token.Claims)
 }
