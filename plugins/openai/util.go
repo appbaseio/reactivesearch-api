@@ -27,7 +27,7 @@ var (
 
 const (
 	OpenAIAPIURL     string = "https://api.openai.com/v1"
-	defaultModel     string = "gpt-3.5-turbo"
+	defaultModel     string = "gpt-6-luna"
 	defaultPrompt    string = "You're a helpful assistant."
 	defaultMaxTokens int    = 300
 	defaultMinTokens int    = 100
@@ -69,7 +69,7 @@ type InternalChatGPTResponse struct {
 	IsReady                 bool                   `json:"is_ready"`
 	IsFailed                bool                   `json:"is_failed"`
 	StartTrimmingAtPosition int                    `json:"start_trimming_at_position"`
-	StreamChannel           *chan []byte           `json:"-"`
+	partial                 *partialAnswer
 	sessionDoc              *AISessionDoc
 	IsStreaming             bool
 }
@@ -164,14 +164,9 @@ func (i InternalChatGPTResponse) GetRemoveAt() int64 {
 	return i.RemoveAt
 }
 
-// GetChannel will return the channel attached to the session
-func (i InternalChatGPTResponse) GetChannel() *chan []byte {
-	return i.StreamChannel
-}
-
-// SetChannel will set the passed channel in the response
-func (i InternalChatGPTResponse) SetChannel(passedChan chan []byte) {
-	i.StreamChannel = &passedChan
+// Partial returns the text of the answer that is being received
+func (i InternalChatGPTResponse) Partial() *partialAnswer {
+	return i.partial
 }
 
 // UpdateSession will update the AISessionDoc from the request, response
@@ -257,7 +252,7 @@ func (i InternalChatGPTResponse) UpdateSession(sessionId string) {
 	i.sessionDoc.UpdatedAt = &currentTime
 
 	// Trigger ES update as well
-	saveErr := Instance().analyticsEs.saveSession(context.Background(), *i.sessionDoc, sessionId)
+	saveErr := Instance().saveSession(context.Background(), *i.sessionDoc, sessionId)
 	if saveErr != nil {
 		log.Errorln(logTag, ": error while saving session details in upstream: ", saveErr.Error())
 	}
@@ -306,7 +301,7 @@ func (s *SessionIdToChatGPTResponse) GetResponse(sessionId string) *InternalChat
 // FetchSession will try to fetch the session details by using the passed
 // sessionId and accordingly populate the local session details
 func (s *SessionIdToChatGPTResponse) FetchSession(ctx context.Context, sessionId string) *InternalChatGPTResponse {
-	responseFromEs, fetchErr := Instance().analyticsEs.getSession(ctx, sessionId)
+	responseFromEs, fetchErr := Instance().getSession(ctx, sessionId)
 	if fetchErr != nil {
 		log.Warnln(logTag, ": ", fetchErr.Error())
 		return nil
@@ -321,8 +316,7 @@ func (s *SessionIdToChatGPTResponse) FetchSession(ctx context.Context, sessionId
 	}
 
 	responseAsType.sessionDoc = responseFromEs
-	defaultChannel := GetChannelWithSize(2000)
-	responseAsType.StreamChannel = &defaultChannel
+	responseAsType.partial = new(partialAnswer)
 
 	// Update the RemoveAt to be 30 minutes for now
 	responseAsType.RemoveAt = time.Now().Add(30 * time.Minute).Unix()
@@ -339,14 +333,12 @@ func (s *SessionIdToChatGPTResponse) RegisterResponse(sessionId string, userId s
 	// and it doesn't have the Milli() method
 	timeNow := time.Now().UnixNano() / int64(time.Millisecond)
 
-	defaultChannel := GetChannelWithSize(2000)
-
 	s.mu.Lock()
 	s.storageMap[sessionId] = &InternalChatGPTResponse{
-		IsReady:       false,
-		IsFailed:      false,
-		IsStreaming:   false,
-		StreamChannel: &defaultChannel,
+		IsReady:     false,
+		IsFailed:    false,
+		IsStreaming: false,
+		partial:     new(partialAnswer),
 		sessionDoc: &AISessionDoc{
 			SessionId:   &sessionId,
 			Useful:      nil,
@@ -372,20 +364,29 @@ func (s *SessionIdToChatGPTResponse) SetResolvedAt(sessionId string, resolvedAt 
 	response.sessionDoc.ResponseResolution.FirstByteReadAt = firstByteReadAt
 	response.sessionDoc.ResponseResolution.ClosedAt = closedAt
 
-	// Update the authorization header
-	req.Header.Set("Authorization", "Bearer sk-test")
+	// Store the request body separately since the cURL command below ignores it.
+	response.sessionDoc.ResponseResolution.AIBody = string(requestInBytes)
+
+	// The request is nil if it could not be created
+	if req == nil {
+		s.mu.Lock()
+		s.storageMap[sessionId] = response
+		s.mu.Unlock()
+		return
+	}
+
+	// Leave the credentials out of the stored cURL command
+	requestToStore := req.Clone(req.Context())
+	requestToStore.Header = util.RedactHeaders(req.Header)
 
 	// Generate the cURL from the passed request.
-	curlGenerated, curlGenErr := http2curl.GetCurlCommand(req)
+	curlGenerated, curlGenErr := http2curl.GetCurlCommand(requestToStore)
 	if curlGenErr != nil {
 		errMsg := fmt.Sprint("Error while generating cURL command from request: ", curlGenErr.Error())
 		response.sessionDoc.ResponseResolution.AICallCurl = errMsg
 	} else {
 		response.sessionDoc.ResponseResolution.AICallCurl = curlGenerated.String()
 	}
-
-	// Store the request body separately since the above cURL command is ignoring it.
-	response.sessionDoc.ResponseResolution.AIBody = string(requestInBytes)
 
 	s.mu.Lock()
 	s.storageMap[sessionId] = response
@@ -456,49 +457,12 @@ func (s *SessionIdToChatGPTResponse) AddResponse(sessionId string, responseInByt
 	response.IsReady = true
 	response.IsStreaming = false
 
-	// Empty the channel of any data present
-	streamChannel := response.GetChannel()
-	for len(*streamChannel) > 0 {
-		<-*streamChannel
-	}
-
 	s.mu.Lock()
 	s.storageMap[sessionId] = response
 	s.mu.Unlock()
 
 	// Trigger session doc update
 	go response.UpdateSession(sessionId)
-}
-
-// GetChannel will return the channel associated to the passed SessionID
-func (s *SessionIdToChatGPTResponse) GetChannel(sessionId string) *chan []byte {
-	s.mu.Lock()
-	responseDetails := s.storageMap[sessionId]
-	s.mu.Unlock()
-
-	if responseDetails == nil {
-		defaultChan := make(chan []byte)
-		return &defaultChan
-	}
-
-	return responseDetails.GetChannel()
-}
-
-// SetChannel will set the channel and associate it to the passed sessionId
-func (s *SessionIdToChatGPTResponse) SetChannel(sessionId string, passedChan chan []byte) {
-	s.mu.Lock()
-	responseDetails := s.storageMap[sessionId]
-	s.mu.Unlock()
-
-	if responseDetails == nil {
-		return
-	}
-
-	responseDetails.SetChannel(passedChan)
-
-	s.mu.Lock()
-	s.storageMap[sessionId] = responseDetails
-	s.mu.Unlock()
 }
 
 // SetIsStreaming will set the value for isStreaming in the response
@@ -564,7 +528,7 @@ func (s *SessionIdToChatGPTResponse) SetUseful(sessionId string, useful UsefulAn
 	response.sessionDoc.UpdatedAt = &currentTime
 
 	// Trigger ES update as well
-	saveErr := Instance().analyticsEs.saveSession(context.Background(), *response.sessionDoc, sessionId)
+	saveErr := Instance().saveSession(context.Background(), *response.sessionDoc, sessionId)
 	if saveErr != nil {
 		log.Errorln(logTag, ": error while saving session details in upstream: ", saveErr.Error())
 		return saveErr
@@ -654,8 +618,7 @@ func (s *SessionIdToChatGPTResponse) CloneSession(oldSessionId string, userId st
 	sessionDoc.TimeStamp = &timeNow
 
 	responseAsType.sessionDoc = sessionDoc
-	defaultChannel := GetChannelWithSize(2000)
-	responseAsType.StreamChannel = &defaultChannel
+	responseAsType.partial = new(partialAnswer)
 
 	// Register the response against the generated sessionId
 	s.mu.Lock()
@@ -677,7 +640,7 @@ func (s *SessionIdToChatGPTResponse) CloneSession(oldSessionId string, userId st
 		responseAsType.sessionDoc.UpdatedAt = &currentTime
 
 		// Trigger ES update as well
-		saveErr := Instance().analyticsEs.saveSession(context.Background(), *responseAsType.sessionDoc, newSessionId)
+		saveErr := Instance().saveSession(context.Background(), *responseAsType.sessionDoc, newSessionId)
 		if saveErr != nil {
 			log.Errorln(logTag, ": error while saving session details in upstream: ", saveErr.Error())
 		}
@@ -707,8 +670,7 @@ func (s *SessionIdToChatGPTResponse) SessionFromBytes(sessionInBytes []byte, use
 	}
 
 	responseAsType.sessionDoc = &sessionAsType
-	defaultChannel := GetChannelWithSize(2000)
-	responseAsType.StreamChannel = &defaultChannel
+	responseAsType.partial = new(partialAnswer)
 
 	// Update the RemoveAt to be 30 minutes for now
 	responseAsType.RemoveAt = time.Now().Add(30 * time.Minute).Unix()
@@ -749,7 +711,7 @@ func (s *SessionIdToChatGPTResponse) SessionFromBytes(sessionInBytes []byte, use
 		responseAsType.sessionDoc.UpdatedAt = &currentTime
 
 		// Trigger ES update as well
-		saveErr := Instance().analyticsEs.saveSession(context.Background(), *responseAsType.sessionDoc, newSessionId)
+		saveErr := Instance().saveSession(context.Background(), *responseAsType.sessionDoc, newSessionId)
 		if saveErr != nil {
 			log.Errorln(logTag, ": error while saving session details in upstream: ", saveErr.Error())
 		}
@@ -830,13 +792,28 @@ func (o OpenAIConfig) Key() string {
 // call.
 //
 // This will prioritize the model that user has configured, if
-// any and fallback to `gpt-3.5-turbo`
+// any and fallback to the default model.
+//
+// Earlier versions saved their default, `gpt-3.5-turbo`, even when the user
+// hadn't chosen a model. OpenAI has shut it down, so it is read as the current
+// default. Azure deployments are named by the user and are left as they are.
 func (o OpenAIConfig) GetModel() string {
 	modelSet := o.Model
 	if modelSet == nil {
 		return defaultModel
 	}
+	if *modelSet == retiredDefaultModel && o.GetAPIType() == OpenAIType {
+		return defaultModel
+	}
 	return *modelSet
+}
+
+// WithCurrentModel returns the config with the model that is used, which can
+// differ from the saved one.
+func (o OpenAIConfig) WithCurrentModel() OpenAIConfig {
+	model := o.GetModel()
+	o.Model = &model
+	return o
 }
 
 // GetSystemPrompt will return the system prompt set by the
@@ -1147,6 +1124,8 @@ func (c ConfigDetails) ToInternalConfig() OpenAIConfig {
 // ToExternalConfig will return the config details in the external
 // config structure
 func (o OpenAIConfig) ToExternalConfig() ConfigDetails {
+	o = o.WithCurrentModel()
+
 	return ConfigDetails{
 		Enable:                o.Enable,
 		ApiKey:                o.OpenAIKey,
@@ -1264,7 +1243,15 @@ func BuildChatGPTBody(model string, messages []map[string]interface{}, maxTokens
 
 	// If maxTokens is passed, inject it in the request body
 	if maxTokens != nil {
-		requestBodyAsMap["max_tokens"] = *maxTokens
+		if usesMaxCompletionTokens(model) {
+			requestBodyAsMap["max_completion_tokens"] = *maxTokens
+		} else {
+			requestBodyAsMap["max_tokens"] = *maxTokens
+		}
+	}
+
+	if canSkipReasoning(model) {
+		requestBodyAsMap["reasoning_effort"] = "none"
 	}
 
 	// If temperature is passed, inject it in the request body
@@ -1359,14 +1346,14 @@ func BuildOpenAIURL(apiType APIType, azureUrl string, model string, azureVersion
 }
 
 // MakeChatGPTRequestWithStream will make the ChatGPT request but stream it so that each
-// chunk is written to the passed channel until the `[DONE]` text is received.
+// chunk of text is passed to onText until the `[DONE]` text is received.
 func MakeChatGPTRequestWithStream(
 	model string,
 	messages []map[string]interface{},
 	apiKey string,
 	maxTokens *int,
 	temperature *float64,
-	responseChan *chan []byte,
+	onText func(string),
 	apiType APIType,
 	azureUrl string,
 	azureVersion string,
@@ -1390,8 +1377,6 @@ func MakeChatGPTRequestWithStream(
 
 		return nil, bodyAsBytes, 0, 0, 0, nil, fmt.Errorf("%s", errMsg)
 	}
-
-	responseDataToReturn := make([][]byte, 0)
 
 	// Set the authorization header
 	if apiType == OpenAIType {
@@ -1418,60 +1403,35 @@ func MakeChatGPTRequestWithStream(
 
 	defer response.Body.Close()
 
-	// Create a buffer to store a copy of the response body
-	var buf bytes.Buffer
-	tee := io.TeeReader(response.Body, &buf)
+	// An error is returned as a plain JSON body and not as a stream
+	if response.StatusCode != http.StatusOK || strings.HasPrefix(response.Header.Get("Content-Type"), "application/json") {
+		body, readErr := io.ReadAll(response.Body)
+		if readErr != nil {
+			errMsg := fmt.Sprint("error while reading the response body from ChatGPT, ", readErr)
+			log.Warnln(logTag, ": ", errMsg)
 
-	// Read the response body
-	body, readErr := ioutil.ReadAll(tee)
-	if readErr != nil {
-		log.Fatalf("Error reading response body: %v", readErr)
+			return nil, bodyAsBytes, resolvedAt, 0, 0, request, fmt.Errorf("%s", errMsg)
+		}
+		value, dataType, _, _ := jsonparser.Get(body, "error")
+		if dataType == jsonparser.Object {
+			return nil, bodyAsBytes, resolvedAt, 0, 0, request, fmt.Errorf("%s", string(value))
+		}
+		return nil, bodyAsBytes, resolvedAt, 0, 0, request, fmt.Errorf("unexpected response received from ChatGPT: %s", response.Status)
 	}
-	value, dataType, _, chatGPTResponseErr := jsonparser.Get(body, "error")
-	if chatGPTResponseErr != nil && dataType != jsonparser.NotExist {
-		// If there's an error parsing, return the error
-		log.Warnln(logTag, ": error while parsing response body: ", chatGPTResponseErr)
-	}
-	if dataType == jsonparser.Object {
-		return nil, body, resolvedAt, 0, 0, request, fmt.Errorf("%s", string(value))
-	}
-
-	// Restore the response body so it can be read again
-	response.Body = ioutil.NopCloser(&buf)
-	// NOTE: If the body is read for debugging purposes, ensure
-	// that the body is passed on in the following as go response
-	// bodies are read once only so by the time the chunks are actually
-	// read below, the body will be empty.
 
 	var firstByteRead int64 = 0
-	var streamClosedAt int64 = 0
-
-	for {
-		data := make([]byte, 1024)
-		_, err := response.Body.Read(data)
-		if err != nil {
-			// End of file reached, exit the loop gracefully
-			if err == io.EOF {
-				break
-			}
-
-			return nil, bodyAsBytes, resolvedAt, 0, 0, request, fmt.Errorf("error while reading chunk: %s", err.Error())
-		}
-
+	events, streamErr := readEventStream(response.Body, func(text string) {
 		if firstByteRead == 0 {
 			firstByteRead = time.Now().Unix()
 		}
-
-		*responseChan <- data
-		responseDataToReturn = append(responseDataToReturn, data)
-
-		if strings.Contains(string(data), "[DONE]") {
-			streamClosedAt = time.Now().Unix()
-			break
-		}
+		onText(text)
+	})
+	if streamErr != nil {
+		log.Warnln(logTag, ": ", streamErr.Error())
+		return nil, bodyAsBytes, resolvedAt, firstByteRead, 0, request, streamErr
 	}
 
-	return responseDataToReturn, bodyAsBytes, resolvedAt, firstByteRead, streamClosedAt, request, nil
+	return events, bodyAsBytes, resolvedAt, firstByteRead, time.Now().Unix(), request, nil
 }
 
 // FetchChatGPTForSession will fetch the ChatGPT response and
@@ -1645,13 +1605,17 @@ func FetchChatGPTForSessionWithStream(
 	azureVersion string,
 	skipStoringFailedResponse bool,
 ) error {
-	// Create the channel and set it for the passed sessionId
-	responseChannel := sessionMap.GetChannel(sessionId)
+	partial := new(partialAnswer)
+	if response := sessionMap.GetResponse(sessionId); response != nil && response.Partial() != nil {
+		partial = response.Partial()
+	}
+	partial.Reset()
 	sessionMap.SetIsStreaming(sessionId, true)
+	defer sessionMap.SetIsStreaming(sessionId, false)
 
 	// Make ChatGPT request
 	responsesArr, requestInBytes, resolvedAt, firstByteRead, streamClosedAt, httpReq, chatGPTErr := MakeChatGPTRequestWithStream(
-		modelUsed, messages, apiKey, maxTokens, temperature, responseChannel, apiType, azureURL, azureVersion,
+		modelUsed, messages, apiKey, maxTokens, temperature, partial.Append, apiType, azureURL, azureVersion,
 	)
 
 	if chatGPTErr != nil {
@@ -1903,6 +1867,11 @@ func BuildFollowUpBody(response *InternalChatGPTResponse, followUp FollowUpReque
 
 		olderRequestBody := response.Request().Struct()
 		olderRequest = &olderRequestBody
+
+		// Keep the output limit that the session was started with
+		if olderRequest.MaxTokens == nil {
+			olderRequest.MaxTokens = sentMaxTokens(response.Request().Bytes())
+		}
 	}
 
 	startTrimmingAt := -1
@@ -1977,6 +1946,18 @@ func BuildFollowUpBody(response *InternalChatGPTResponse, followUp FollowUpReque
 	return olderRequest, nil
 }
 
+// sentMaxTokens returns the output limit in a request body that was sent to
+// ChatGPT, or nil if it had none.
+func sentMaxTokens(requestInBytes []byte) *int {
+	for _, key := range []string{"max_completion_tokens", "max_tokens"} {
+		if value, err := jsonparser.GetInt(requestInBytes, key); err == nil {
+			maxTokens := int(value)
+			return &maxTokens
+		}
+	}
+	return nil
+}
+
 // SessionContext will accept the session context for a new
 // session initiation
 type SessionContext struct {
@@ -1999,17 +1980,6 @@ func FindTrimPosition(messages []ChatGPTMessage) int {
 
 	// We were not able to figure out where to trim
 	return -1
-}
-
-// GetChannelWithSize will return a channel of the specified
-// size. If size is passed as 0, it will return an
-// un-buffered channel
-func GetChannelWithSize(size int) chan []byte {
-	if size == 0 {
-		return make(chan []byte)
-	}
-
-	return make(chan []byte, size)
 }
 
 // GenerateSessionId will generate a sessionId for the ChatGPT request

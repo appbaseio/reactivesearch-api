@@ -1285,7 +1285,7 @@ func (p *Pipelines) parsePipelineFile(req *http.Request) (*ESPipelineDoc, *Error
 				}
 			}
 
-			log.Debugln(logTag, fmt.Sprintf("reqbody for global env with key %s: %s", *varKey, pretty.Formatter(string(reqBody))))
+			log.Debugln(logTag, fmt.Sprintf("saving global env with key %s", *varKey))
 
 			if location == nil {
 				// The variable does not exist and we need to create it.

@@ -451,7 +451,7 @@ func captureResponse(rw *httptest.ResponseRecorder, r *http.Request) {
 
 	response := rw.Result()
 	logBody.Response.Code = response.StatusCode
-	logBody.Response.Headers = response.Header
+	logBody.Response.Headers = util.RedactHeaders(response.Header)
 
 	// Marshal the response body
 	responseBody, err := ioutil.ReadAll(response.Body)

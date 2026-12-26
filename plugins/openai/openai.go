@@ -74,6 +74,23 @@ func Instance() *OpenAI {
 	return singleton
 }
 
+// saveSession stores the session if the analytics index is in use. The minimal
+// and standard setup profiles don't create that index.
+func (r *OpenAI) saveSession(ctx context.Context, sessionDoc AISessionDoc, sessionId string) error {
+	if r.analyticsEs == nil {
+		return nil
+	}
+	return r.analyticsEs.saveSession(ctx, sessionDoc, sessionId)
+}
+
+// getSession fetches a stored session if the analytics index is in use.
+func (r *OpenAI) getSession(ctx context.Context, sessionId string) (*AISessionDoc, error) {
+	if r.analyticsEs == nil {
+		return nil, fmt.Errorf("%s: session not found, sessions are not stored in this setup profile", sessionId)
+	}
+	return r.analyticsEs.getSession(ctx, sessionId)
+}
+
 // Name returns the name of the plugin: [open_ai]
 func (r *OpenAI) Name() string {
 	return logTag

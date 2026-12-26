@@ -164,11 +164,8 @@ type RequestChange struct {
 }
 
 func (l *Logs) recordResponse(w *httptest.ResponseRecorder, r *http.Request, reqBody []byte) {
-	var headers = make(map[string][]string)
-
-	for key, values := range r.Header {
-		headers[key] = values
-	}
+	// Credentials are not logged
+	headers := util.RedactHeaders(r.Header)
 
 	ctx := r.Context()
 
@@ -233,7 +230,7 @@ func (l *Logs) recordResponse(w *httptest.ResponseRecorder, r *http.Request, req
 	response := w.Result()
 	rec.Response.Code = response.StatusCode
 	rec.Response.Status = http.StatusText(response.StatusCode)
-	rec.Response.Headers = response.Header
+	rec.Response.Headers = util.RedactHeaders(response.Header)
 
 	responseBody, err := ioutil.ReadAll(response.Body)
 	if err != nil {
@@ -250,6 +247,10 @@ func (l *Logs) recordResponse(w *httptest.ResponseRecorder, r *http.Request, req
 		if err == nil {
 			rec.Response.Took = &resBody.Took
 		}
+	}
+	if hasCredentialsInBody(r.URL.Path) {
+		parsedBody = []byte(redactBody(r.URL.Path, string(parsedBody)))
+		responseBody = []byte(redactBody(r.URL.Path, string(responseBody)))
 	}
 	requestBodyToStore := string(parsedBody[:util.Min(len(parsedBody), 1000000)])
 	if *reqCategory == category.ReactiveSearch {
@@ -365,14 +366,14 @@ func (l *Logs) captureStageChanges(rec record, requestChangesByStage map[string]
 		if l.enableDiffing {
 			differenceEach = difference.Difference{
 				Body:    util.CalculateBodyStringDiff(changes.Before.Data.Body, changes.After.Data.Body),
-				Headers: util.CalculateHeaderDiff(changes.Before.Data.Headers, changes.After.Data.Headers),
+				Headers: util.CalculateHeaderDiff(util.RedactHeaders(changes.Before.Data.Headers), util.RedactHeaders(changes.After.Data.Headers)),
 				URI:     util.CalculateStringDiff(changes.Before.Data.URL, changes.After.Data.URL),
 				Method:  util.CalculateMethodStringDiff(changes.Before.Data.Method, changes.After.Data.Method),
 				Stage:   stage,
 				Took:    &timeTaken,
 			}
 		} else {
-			headersAsBytes, _ := json.Marshal(changes.After.Data.Headers)
+			headersAsBytes, _ := json.Marshal(util.RedactHeaders(changes.After.Data.Headers))
 			differenceEach = difference.Difference{
 				Body:    changes.After.Data.Body,
 				Headers: string(headersAsBytes),
@@ -392,7 +393,7 @@ func (l *Logs) captureStageChanges(rec record, requestChangesByStage map[string]
 		if l.enableDiffing {
 			differenceEach = difference.Difference{
 				Body:    util.CalculateBodyStringDiff(changes.Before.Data.Body, changes.After.Data.Body),
-				Headers: util.CalculateHeaderDiff(changes.Before.Data.Headers, changes.After.Data.Headers),
+				Headers: util.CalculateHeaderDiff(util.RedactHeaders(changes.Before.Data.Headers), util.RedactHeaders(changes.After.Data.Headers)),
 				Stage:   stage,
 				Took:    &changes.After.TimeTaken,
 			}
@@ -400,7 +401,7 @@ func (l *Logs) captureStageChanges(rec record, requestChangesByStage map[string]
 			// We are already capturing the final response in the top level
 			// so we will need to capture the before of every stage here.
 
-			headersAsBytes, _ := json.Marshal(changes.After.Data.Headers)
+			headersAsBytes, _ := json.Marshal(util.RedactHeaders(changes.After.Data.Headers))
 			differenceEach = difference.Difference{
 				Body:    changes.Before.Data.Body,
 				Headers: string(headersAsBytes),

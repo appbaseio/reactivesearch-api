@@ -20,7 +20,7 @@ type AIAnswerInput struct {
 	QueryTemplate     *string  `json:"queryTemplate,omitempty" jsonschema:"title=Query Template" jsonschema_description:"(optional) Template for the query that is passed to ChatGPT as the question. Supports special character 'value' that refers to the 'value' field passed in the query object, e.g. Answer the query: '${value}'. Think step-by-step, cite the source after the answer and ensure the source is from the provided context."`
 	MaxTokens         *int     `json:"maxTokens,omitempty" jsonschema:"title=Maximum Tokens" jsonschema_description:"(optional) Maximum number of tokens to pass to ChatGPT. Read more about it here: https://platform.openai.com/docs/api-reference/chat/create#chat/create-max_tokens"`
 	Temperature       *float64 `json:"temperature,omitempty" jsonschema:"title=Temperature" jsonschema_description:"(optional) Temperature to pass to ChatGPT. Defaults to 1. Read more about it here: https://platform.openai.com/docs/api-reference/chat/create#chat/create-temperature"`
-	Model             *string  `json:"model,omitempty" jsonschema:"title=Model" jsonschema_description:"Model to use for getting the vector embeddings. Options can be found at https://platform.openai.com/docs/models. Defaults to 'gpt-3.5-turbo'"`
+	Model             *string  `json:"model,omitempty" jsonschema:"title=Model" jsonschema_description:"Model to use for getting the vector embeddings. Options can be found at https://platform.openai.com/docs/models. Defaults to 'gpt-6-luna'"`
 	ApiKey            *string  `json:"apiKey,omitempty" jsonschema:"title=API Key" jsonschema_description:"(mandatory) OpenAI API key to access the API"`
 	QueryID           *string  `json:"queryId,omitempty" jsonschema:"title=Query ID" jsonschema_description:"(optional) ID of the query where hits are going to be extracted from. This should be rarely needed, as it is picked from the ReactiveSearch query body to a 'search' type of query, with a fallback to a 'suggestion' type of query."`
 }
@@ -106,7 +106,7 @@ func executeAIAnswerStage(
 
 	// Set default model if none is passed
 	if inputs.Model == nil {
-		defaultModel := "gpt-3.5-turbo"
+		defaultModel := openai.DefaultModel()
 		inputs.Model = &defaultModel
 	}
 
