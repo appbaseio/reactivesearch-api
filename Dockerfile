@@ -1,6 +1,6 @@
 FROM golang:1.27.5 AS builder
 
-ARG VERSION=9.4.1
+ARG VERSION=9.5.0
 ENV VERSION="${VERSION}"
 
 # Default value
