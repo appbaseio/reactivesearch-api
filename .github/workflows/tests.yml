@@ -14,7 +14,7 @@ jobs:
       - name: Set up go
         uses: actions/setup-go@v2
         with:
-          go-version: 1.25.14
+          go-version: 1.27.5
 
       - name: Run ${{matrix.plugin}} test
         run: go test -v ${{ format('./plugins/{0}', matrix.plugin) }}

@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 
 	"github.com/appbaseio/reactivesearch-api/util"
-	"github.com/dgrijalva/jwt-go"
+	"github.com/golang-jwt/jwt/v5"
 	"github.com/olivere/elastic/v7"
 	log "github.com/sirupsen/logrus"
 )
