@@ -32,7 +32,7 @@ Rollover cron jobs run at `@midnight` and `@hourly`. On Serverless, expect `serv
 List of specific env vars required by respective plugins are listed below:
 
 ##### 1. Users
-- `USER_ES_INDEX`
+- `USERS_ES_INDEX`
 
 ##### 2. Permissions
 - `PERMISSIONS_ES_INDEX`

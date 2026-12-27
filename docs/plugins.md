@@ -1,6 +1,10 @@
 # Plugins
 
-ReactiveSearch API can be extended with **plugins**. Plugins can enhance/augment the ReactiveSearch. These are "plugged-in" at compile time. ReactiveSearch provides a set of functionalities on top of Elasticsearch such as a declarative querying API, authentication and access controls. A ReactiveSearch plugin can usually interacts with HTTP requests and responses to implement a custom business logic. A plugin can extend the functionality of ReactiveSearch by handling a set of routes or it can serve as a simple middleware to other plugins. 
+ReactiveSearch API is made of **plugins**, which are compiled into the server. Each one adds a feature, such as authentication, access control, query rules or analytics, on top of Elasticsearch.
+
+A plugin can be a service of its own. It can have its own routes, as long as they don't overlap with those of other plugins, its own chain of middleware, and its own database. For example, plugins can offer services that work with more than one database. Each plugin handles its own request lifecycle.
+
+A plugin doesn't need routes. It can be middleware that other plugins use, with or without a database, as long as the plugins don't depend on each other in a circle.
 
 ## File structure
 
@@ -28,7 +32,7 @@ greeter
 ├── routes.go
 └── handlers.go
 ```
-The `greeter.go` would be responsible for implementing the `Plugin` interface and registering itself as a plugin to the Arc. The `Plugin` interface has three methods that a type must implement in order to register itself as a plugin:
+The `greeter.go` would be responsible for implementing the `Plugin` interface and registering itself as a plugin to the Arc. The `Plugin` interface has five methods that a type must implement in order to register itself as a plugin:
 
 - `greeter.go`
 		
@@ -38,6 +42,7 @@ The `greeter.go` would be responsible for implementing the `Plugin` interface an
 	import (
 		"fmt"
 	
+		"github.com/appbaseio/reactivesearch-api/middleware"
 		"github.com/appbaseio/reactivesearch-api/plugins"
 	)
 
@@ -63,9 +68,26 @@ The `greeter.go` would be responsible for implementing the `Plugin` interface an
 
 	// Routes returns the http routes that a plugin handles or is
 	// associated with.
-	func (g *Greeter) Routes() []plugin.Route {
+	func (g *Greeter) Routes() []plugins.Route {
 		return g.routes()
 	}
+
+	// ESMiddleware returns middleware to run on Elasticsearch requests.
+	func (g *Greeter) ESMiddleware() []middleware.Middleware {
+		return []middleware.Middleware{}
+	}
+
+	// RSMiddleware returns middleware to run on query API requests.
+	func (g *Greeter) RSMiddleware() []middleware.Middleware {
+		return []middleware.Middleware{}
+	}
+
+	// Instance returns the one instance of the plugin.
+	func Instance() *Greeter {
+		return &greeter
+	}
+
+	var greeter = Greeter{message: "Hello!"}
 	```
 
 ### 2. Define the routes
@@ -82,8 +104,8 @@ Define a list of routes that the plugin aims to handle.
   		"github.com/appbaseio/reactivesearch-api/plugins"
 	)
 	
-	func (g *Greeter) routes() []plugin.Route {
-		return []plugin.Route{	
+	func (g *Greeter) routes() []plugins.Route {
+		return []plugins.Route{	
 			{
 				Name: "Get greetings",
 				Methods: []string{http.MethodGet},
@@ -106,24 +128,20 @@ In `handlers.go` implement a method that returns a `http.HandlerFunc` which enca
 
 	func (g *Greeter) greetHandler() http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
-			w.WriteHeader(http.StatusOk)
+			w.WriteHeader(http.StatusOK)
 			w.Write([]byte(g.message))
 		}
 	}
 	```
 
-### 4. Register your plugin.
+### 4. Register your plugin
 
-Place the plugin inside of the `plugins` directory for it to be compiled and registered with the ReactiveSearch API. Finally, to instantiate the plugin, use the `initFunc` function:
+Put the plugin's folder inside `plugins`. Then add it in `main.go`:
 
-- `greeter.go`
-	```go
-	...
-	func InitFunc() {
-		// perform any state instantiation, e.g. reading env variables
+- import the `greeter` package
+- add `"greeter.so"` to `sequencedPlugins`, which sets the order plugins load in
+- add a case for `"greeter.so"` to `getPlugin` that returns `greeter.Instance()`
 
+The names end in `.so`, but plugins are compiled into the server, not loaded from files.
 
-		return nil
-	}
-	...
-	```
+Use `InitFunc` for anything the plugin needs before it handles requests, such as reading environment variables or creating an index.
