@@ -172,7 +172,7 @@ Replace the fixed request flow with your own steps. Built-in stages cover querie
 
 ### Analytics, logs and caching
 
-- **Analytics** cover popular searches, searches with no results, clicks, conversions, filters and latency. Send `recordAnalytics: true` in a query's settings to record it.
+- **Analytics** cover popular searches, searches with no results, clicks, conversions, filters and latency. Send `"recordAnalytics": true` in a request's `settings` to record it.
 - **Request logs** can be searched through the API and dashboard. The Docker Compose template includes the Fluent Bit service that stores them in your cluster.
 - **Caching** keeps repeated searches in memory, or in Redis if you configure it. It's off until you turn it on.
 
@@ -201,7 +201,7 @@ ReactiveSearch API keeps its settings and analytics in indices on your cluster. 
 | --- | --- | --- |
 | `minimal` | 4 | Users, API keys and pipelines |
 | `standard` | 12 | `minimal`, plus analytics, request logs, relevance settings and synonyms |
-| `full` (default) | About 35 to 48 | `standard`, plus query rules, popular suggestions, caching, AI answers in the query API and stored queries |
+| `full` (default) | About 35 to 48 | `standard`, plus query rules, popular, featured and FAQ suggestions, caching, AI answers in the query API and stored queries |
 
 The AI and embedding stages in pipelines take their own key, so they don't need `full`. See [environment variables](docs/env-vars.md) for the details.
 
